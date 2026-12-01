@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <header>
+    <img src="icons/icon32.png" alt="" width="28" height="28">
+    <div>
+      <h1>MyDM</h1>
+      <span id="status" class="status">앱 연결 확인 중…</span>
+    </div>
+  </header>
+
+  <div id="overlay-notice" class="notice" hidden>
+    이 영상에서 다운로드 버튼을 숨겼습니다.
+    <a href="#" id="overlay-show">다시 표시</a>
+  </div>
+
+  <section class="card page-video">
+    <div>
+      <strong>이 페이지 영상 받기</strong>
+      <small id="page-hint">유튜브 · 치지직 · HLS 영상 등 재생 중인 영상을 화질을 골라 받습니다.</small>
+    </div>
+    <button id="page-download">받기</button>
+  </section>
+
+  <section class="card">
+    <label class="toggle">
+      <span>
+        <strong>크롬 다운로드 가로채기</strong>
+        <small>켜 두면 크롬에서 받는 파일을 MyDM이 대신 받습니다.</small>
+      </span>
+      <input type="checkbox" id="enabled">
+    </label>
+    <label class="toggle second">
+      <span>
+        <strong>영상 위에 다운로드 버튼 표시</strong>
+        <small>영상 오른쪽 위에 버튼이 나타납니다. 이 아이콘을 누르면 지금 영상에서는 숨겨집니다.</small>
+      </span>
+      <input type="checkbox" id="showOverlay">
+    </label>
+  </section>
+
+  <section>
+    <h2>이 페이지에서 감지된 동영상·오디오</h2>
+    <ul id="media"></ul>
+    <p id="media-empty" class="muted">감지된 영상이 없습니다. 영상을 재생하면 여기에 나타납니다.</p>
+  </section>
+
+  <details>
+    <summary>설정</summary>
+    <div class="form">
+      <label class="check"><input type="checkbox" id="autoLaunch"> 앱이 꺼져 있으면 자동으로 켜기 (설치 버전)</label>
+      <label>앱 연동 포트 <input type="number" id="port" min="1024" max="65535"></label>
+      <label>이보다 작은 파일은 크롬이 받기 (KB, 0 = 모두 가로채기) <input type="number" id="minSizeKB" min="0"></label>
+      <label>가로채지 않을 확장자 (쉼표로 구분) <input type="text" id="skipExts" placeholder="예: html, json, txt"></label>
+      <button id="save">저장</button>
+      <span id="saved" class="muted"></span>
+    </div>
+  </details>
+
+  <footer class="muted">설치 버전은 앱이 꺼져 있어도 자동으로 켜집니다. 켤 수 없으면 크롬이 평소처럼 받습니다.</footer>
+  <script src="popup.js"></script>
+</body>
+</html>

@@ -1,0 +1,7 @@
+{
+  "name": "com.mydm.host",
+  "description": "MyDM download manager launcher",
+  "path": "MyDMHost.exe",
+  "type": "stdio",
+  "allowed_origins": ["chrome-extension://dglihecdfbngnngfbkembclbimfiigpc/"]
+}
