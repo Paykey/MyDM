@@ -3,6 +3,7 @@
 - GET  /ping  : 앱이 켜져 있는지 확인
 - POST /add   : 다운로드 추가 (확장 프로그램 Origin에서 온 요청만 허용)
 - POST /show  : 이미 켜진 창을 앞으로 가져오기 (앱을 두 번 실행했을 때)
+- POST /hello : 확장 프로그램이 살아 있다는 신호 (5분마다). 끊기면 앱이 안내한다
 """
 import json
 import socket
@@ -111,6 +112,15 @@ class _Handler(BaseHTTPRequestHandler):
                 "media": bool(data.get("media")),     # 동영상 페이지 주소 (yt-dlp로 받기)
             })
             self._send(200, {"ok": True})
+
+        elif path == "/hello":
+            if not origin.startswith(EXTENSION_ORIGINS):
+                self._send(403, {"error": "forbidden"})
+                return
+            data = self._read_json() or {}
+            self.server.on_request({"type": "hello", "origin": _clean(origin, 200),
+                                    "version": _clean(data.get("version"), 32)})
+            self._send(200, {"ok": True, "version": APP_VERSION})
 
         elif path == "/show":
             # 브라우저가 아닌 프로그램(두 번째 실행된 MyDM)만 보낼 수 있는 요청

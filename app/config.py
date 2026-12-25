@@ -5,8 +5,9 @@ import sys
 import threading
 
 APP_NAME = "MyDM"
-APP_VERSION = "1.0.0"
+APP_VERSION = "1.1.0"
 NATIVE_HOST_NAME = "com.mydm.host"
+EXTENSION_ID = "dglihecdfbngnngfbkembclbimfiigpc"     # manifest.json의 key로 고정된 확장 프로그램 ID
 
 # 소스로 실행(python app/main.py)과 설치 버전(MyDM.exe) 양쪽에서 경로를 맞춘다
 FROZEN = bool(getattr(sys, "frozen", False))
@@ -35,6 +36,12 @@ DEFAULTS = {
     "port": 9614,                # 크롬 확장 프로그램과 통신하는 포트
     "confirm_browser_downloads": True,   # 브라우저에서 넘어온 다운로드에 확인 창 표시
     "show_progress_window": True,        # 다운로드 시작 시 진행 창 표시
+    "chzzk_date_prefix": True,           # 치지직 영상 파일 이름 앞에 방송 날짜 붙이기
+    "date_format": "dash",               # dash = 2026-12-24, compact = 20261224, short = 261224
+    "ext_seen": False,                   # 크롬 확장 프로그램이 한 번이라도 연결된 적 있는지
+    "ext_warning": True,                 # 확장 프로그램 연결이 끊기면 알려 주기
+    "close_to_tray": True,               # 창을 닫으면 끄지 않고 알림 영역(트레이)으로 숨기기
+    "tray_hint_shown": False,            # "트레이에서 계속 실행 중" 안내를 이미 보여 줬는지
 }
 
 

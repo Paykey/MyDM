@@ -1,10 +1,10 @@
 {
   "manifest_version": 3,
   "name": "MyDM 다운로드 연동",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "크롬의 다운로드와 유튜브·치지직·HLS 영상을 MyDM 다운로드 매니저로 넘겨 받습니다.",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAy+h48fxWsXJwEfeuZMJjpbkTOmg3jSPCYsuvkSN59IibUR3WhlzmkgNYAugA92c1XDbzBD3Dzt3SnzuapFmVQwUfxAfEG7YZ3dlQyJ68ikL6BH9bUJcyGhfudOjnoXdW7h7AVoLrlzaaEnzJa+QNj8wTT0joyy3WlIv6Qsl/i2DF4t0L0ojBAY/CpbOF62QSvfEJJlnZjNT4CciH3rPdvDfPMKPkPqwN6bzWGop8JkZ9dP5rQ78Q9NXRVNOgFq7x87ErqL6zV++vTGE4P0DiyZzhLXlIk327TAB29VGDc5FhVwTZJQLdX/JJYmrJZokjDCkym4HWyd72DYrwzoLdEwIDAQAB",
-  "permissions": ["downloads", "contextMenus", "cookies", "storage", "webRequest", "notifications", "scripting", "nativeMessaging"],
+  "permissions": ["downloads", "contextMenus", "cookies", "storage", "webRequest", "notifications", "scripting", "nativeMessaging", "alarms"],
   "host_permissions": ["<all_urls>"],
   "background": {
     "service_worker": "background.js"

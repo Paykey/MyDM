@@ -244,6 +244,11 @@ def quality_choices(info):
     """화질 목록 [(키, 표시 이름)]"""
     choices = [("best", QUALITY_LABELS["best"])]
     choices += [(str(h), f"{h}p") for h in (info.get("heights") or [])]
+    if info.get("source") == "chzzk":
+        # 치지직 직접 받기: 변환 없이 받을 수 있는 소리 파일(M4A)만 제공한다
+        if info.get("has_audio"):
+            choices.append(("audio-m4a", QUALITY_LABELS["audio-m4a"]))
+        return choices
     choices += [("audio-mp3", QUALITY_LABELS["audio-mp3"]), ("audio-m4a", QUALITY_LABELS["audio-m4a"])]
     return choices
 

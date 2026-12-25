@@ -19,6 +19,17 @@ def open_file(path):
     os.startfile(path)  # noqa: S606 - 사용자가 직접 연 파일
 
 
+def is_process_running(image_name):
+    """예: is_process_running("chrome.exe"). 확인할 수 없으면 None."""
+    try:
+        out = subprocess.run(["tasklist", "/FI", f"IMAGENAME eq {image_name}", "/NH", "/FO", "CSV"],
+                             capture_output=True, text=True, timeout=10,
+                             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return f'"{image_name.lower()}"' in out.lower()
+
+
 def open_folder(path):
     if path and os.path.isfile(path):
         subprocess.Popen(f'explorer /select,"{os.path.normpath(path)}"')

@@ -56,6 +56,36 @@ async function ensureApp() {
   return s.autoLaunch ? launchApp() : false;
 }
 
+// 앱에 "확장 프로그램이 켜져 있음" 신호를 5분마다 보낸다.
+// 신호가 끊기면 앱이 "개발자 모드가 꺼져 확장 프로그램이 꺼졌을 수 있음"을 안내한다.
+// 앱이 꺼져 있으면 조용히 실패하고, 앱을 켜지는 않는다.
+const HELLO_ALARM = "mydm-hello";
+
+async function sayHello() {
+  const s = await getSettings();
+  try {
+    await fetchWithTimeout(
+      appUrl(s.port, "/hello"),
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ version: chrome.runtime.getManifest().version }),
+      },
+      1500
+    );
+  } catch {
+    // 앱이 꺼져 있음
+  }
+}
+
+chrome.alarms.get(HELLO_ALARM).then((alarm) => {
+  if (!alarm) chrome.alarms.create(HELLO_ALARM, { periodInMinutes: 5, delayInMinutes: 1 });
+});
+chrome.alarms.onAlarm.addListener((alarm) => {
+  if (alarm.name === HELLO_ALARM) sayHello();
+});
+sayHello();
+
 async function cookieHeader(url) {
   try {
     const cookies = await chrome.cookies.getAll({ url });

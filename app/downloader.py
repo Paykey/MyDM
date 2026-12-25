@@ -373,6 +373,8 @@ class Download:
             if self.kind == "media":
                 self._run_media()
                 return
+            if self.extra.get("source") == "chzzk":
+                self._refresh_chzzk()
             if not self.final_url:
                 info = probe(self.url, self.headers)
                 self.final_url = info["final_url"]
@@ -403,6 +405,24 @@ class Download:
             else:
                 self.engine._persist(self)
             self.engine._on_finished(self)
+
+    # ---- 치지직 다시보기: 파일 주소의 서명이 만료되므로 시작할 때마다 새로 얻는다
+    def _refresh_chzzk(self):
+        import chzzk
+        fresh = chzzk.stream_url(self.url, self.extra.get("quality"), self.headers)
+        if self.stop_event.is_set():
+            raise StopDownload
+        no_cookie = {k: v for k, v in self.headers.items() if k != "Cookie"}   # 쿠키는 영상 서버로 보내지 않는다
+        info = probe(fresh, no_cookie)
+        if self.total_size and info["total_size"] != self.total_size:
+            # 치지직이 파일을 다시 인코딩했으면 받던 조각은 쓸 수 없다
+            with self.lock:
+                self.segments = []
+                self.downloaded = 0
+            _remove_quietly(self.part_path)
+        self.final_url = info["final_url"]
+        self.total_size = info["total_size"]
+        self.resumable = info["resumable"]
 
     # ---- 동영상 사이트 (yt-dlp)
     def _run_media(self):
@@ -659,8 +679,9 @@ class DownloadEngine:
 
     # ---- 명령
     def add(self, url, filename=None, save_dir=None, headers=None, connections=None,
-            start=True, probe_info=None, kind="file", media_options=None):
-        """media_options (kind="media"): {"quality": "best"|"1080"|"audio-mp3"..., "title": ..., "size": ...}"""
+            start=True, probe_info=None, kind="file", media_options=None, extra=None):
+        """media_options (kind="media"): {"quality": "best"|"1080"|"audio-mp3"..., "title": ..., "size": ...}
+        extra (kind="file"): 기록에 함께 남길 정보. {"source": "chzzk", "quality": ...}이면 치지직 다시보기."""
         url = normalize_url(url)
         rec = {
             "url": url,
@@ -674,6 +695,10 @@ class DownloadEngine:
             "resumable": 0,
             "kind": kind,
         }
+        if extra:
+            rec["extra"] = json.dumps(extra, ensure_ascii=False)
+            if extra.get("size"):
+                rec["total_size"] = extra["size"]
         if kind == "media":
             return self._add_media(rec, filename, media_options or {})
         if probe_info:
@@ -748,7 +773,7 @@ class DownloadEngine:
                             connections=d.connections, kind="media",
                             media_options={"quality": d.extra.get("quality"), "title": d.extra.get("title")})
         return self.add(d.url, filename=d.filename, save_dir=d.save_dir, headers=d.headers,
-                        connections=d.connections)
+                        connections=d.connections, extra=d.extra or None)
 
     def delete(self, ids, delete_files=False, trash=None):
         """기록에서 지운다. 받다 만 임시 파일은 항상 지우고, 완료된 파일은 delete_files일 때만 지운다."""

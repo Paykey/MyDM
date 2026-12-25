@@ -7,9 +7,11 @@ import tkinter as tk
 import tkinter.font as tkfont
 from tkinter import filedialog, messagebox, ttk
 
+import chzzk
 import media
 import platform_utils as pu
-from config import APP_NAME, APP_VERSION, ASSETS_DIR, DATA_DIR
+import tray
+from config import APP_NAME, APP_VERSION, ASSETS_DIR, DATA_DIR, EXTENSION_ID, INSTALL_DIR
 from downloader import STATUS_LABELS, describe_error, human_size, human_time, normalize_url, probe
 
 CATEGORIES = [
@@ -56,7 +58,7 @@ def bring_to_front(win):
 def center_over(win, parent):
     win.update_idletasks()
     try:
-        if parent.state() == "iconic":
+        if parent.state() in ("iconic", "withdrawn"):
             raise tk.TclError
         x = parent.winfo_rootx() + (parent.winfo_width() - win.winfo_reqwidth()) // 2
         y = parent.winfo_rooty() + (parent.winfo_height() - win.winfo_reqheight()) // 3
@@ -102,14 +104,30 @@ class MainWindow:
         self._snaps = {}
         self._flash_text, self._flash_until = "", 0.0
         self._bridge_text = "브라우저 연동: 준비 중"
+        # 크롬 확장 프로그램 연결 감시 (확장 프로그램이 5분마다 /hello를 보낸다)
+        self._started = time.monotonic()
+        self._ext_last = None
+        self._ext_dismissed = False
+        self._chrome_running = None
+        self._chrome_since = None
+        self._chrome_checking = False
+        self._last_chrome_check = -1e9
 
         self._build_menu()
         self._build_toolbar()
+        self._build_ext_banner()
         self._build_statusbar()
         self._build_body()
         self.root.protocol("WM_DELETE_WINDOW", self.on_close)
+        self._closing = False
+        self.tray = None
+        self._tray_tip = ""
+        self._start_tray()
         if start_minimized:
-            self.root.iconify()
+            if self.tray:
+                self.root.withdraw()        # 트레이 아이콘만 남긴다
+            else:
+                self.root.iconify()
         self.root.after(100, self._tick)
 
     def px(self, n):
@@ -129,6 +147,7 @@ class MainWindow:
         style.configure("Treeview", rowheight=int(line * 1.7))
         style.configure("Treeview.Heading", font=("Malgun Gothic", 9, "bold"))
         style.configure("Muted.TLabel", foreground="#6b7280")
+        style.configure("Heading.TLabel", font=("Malgun Gothic", 10, "bold"))
 
     def _set_icon(self):
         path = os.path.join(ASSETS_DIR, "icon64.png")
@@ -145,7 +164,7 @@ class MainWindow:
         m_file = tk.Menu(menubar, tearoff=False)
         m_file.add_command(label="새 다운로드...", accelerator="Ctrl+N", command=self.open_add_dialog)
         m_file.add_separator()
-        m_file.add_command(label="종료", command=self.on_close)
+        m_file.add_command(label="종료", command=self.quit_app)
         menubar.add_cascade(label="파일", menu=m_file)
 
         m_dl = tk.Menu(menubar, tearoff=False)
@@ -166,6 +185,8 @@ class MainWindow:
         menubar.add_cascade(label="도구", menu=m_tools)
 
         m_help = tk.Menu(menubar, tearoff=False)
+        m_help.add_command(label="크롬 확장 프로그램이 사라졌을 때...", command=self.open_ext_help)
+        m_help.add_separator()
         m_help.add_command(label="정보", command=self.show_about)
         menubar.add_cascade(label="도움말", menu=m_help)
         self.root.config(menu=menubar)
@@ -174,6 +195,7 @@ class MainWindow:
     def _build_toolbar(self):
         bar = ttk.Frame(self.root, padding=(self.px(8), self.px(6)))
         bar.pack(side="top", fill="x")
+        self.toolbar = bar
 
         def button(text, cmd):
             ttk.Button(bar, text=text, command=cmd).pack(side="left", padx=(0, self.px(4)))
@@ -197,6 +219,65 @@ class MainWindow:
         entry.pack(side="right")
         ttk.Label(bar, text="검색").pack(side="right", padx=(0, self.px(6)))
         self.root.bind_all("<Control-f>", lambda e: entry.focus_set())
+
+    def _build_ext_banner(self):
+        bg, fg = "#fef3c7", "#92400e"
+        self.ext_banner = tk.Frame(self.root, bg=bg, padx=self.px(10), pady=self.px(5))
+        tk.Label(self.ext_banner, bg=bg, fg=fg,
+                 text="⚠  크롬 확장 프로그램이 응답하지 않습니다. 크롬의 '개발자 모드'가 꺼지면서 "
+                      "MyDM 확장 프로그램도 꺼졌을 수 있습니다.").pack(side="left")
+        ttk.Button(self.ext_banner, text="닫기", command=self._dismiss_ext_banner).pack(side="right")
+        ttk.Button(self.ext_banner, text="해결 방법", command=self.open_ext_help).pack(
+            side="right", padx=(0, self.px(6)))
+        self._ext_banner_shown = False
+
+    def _dismiss_ext_banner(self):
+        self._ext_dismissed = True
+        self._check_extension()
+
+    def _on_ext_hello(self, real_hello):
+        self._ext_last = time.monotonic()
+        self._ext_dismissed = False
+        if real_hello and not self.settings["ext_seen"]:
+            self.settings.update(ext_seen=True)
+
+    EXT_SILENCE = 12 * 60       # 확장 프로그램은 5분마다 신호를 보내므로, 12분 동안 없으면 끊긴 것으로 본다
+
+    def _check_extension(self):
+        now = time.monotonic()
+        if now - self._last_chrome_check >= 60 and not self._chrome_checking:
+            self._last_chrome_check = now
+            self._chrome_checking = True
+
+            def work():
+                try:
+                    self._chrome_running = pu.is_process_running("chrome.exe")
+                finally:
+                    self._chrome_checking = False
+
+            threading.Thread(target=work, daemon=True).start()
+        if self._chrome_running:
+            if self._chrome_since is None:
+                self._chrome_since = now
+        elif self._chrome_running is False:
+            self._chrome_since = None
+        last = self._ext_last if self._ext_last is not None else self._started
+        show = bool(self.settings["ext_warning"] and self.settings["ext_seen"] and not self._ext_dismissed
+                    and self._chrome_since is not None and now - self._chrome_since >= self.EXT_SILENCE
+                    and now - last >= self.EXT_SILENCE)
+        if show != self._ext_banner_shown:
+            self._ext_banner_shown = show
+            if show:
+                self.ext_banner.pack(side="top", fill="x", after=self.toolbar)
+            else:
+                self.ext_banner.pack_forget()
+
+    def open_ext_help(self):
+        win = getattr(self, "_ext_help", None)
+        if win is not None and win.winfo_exists():
+            bring_to_front(win)
+            return
+        self._ext_help = ExtensionHelpDialog(self)
 
     def _build_statusbar(self):
         bar = ttk.Frame(self.root, padding=(self.px(10), self.px(3)))
@@ -257,12 +338,18 @@ class MainWindow:
 
     # ---- 주기적 갱신
     def _tick(self):
+        if self._closing:
+            return
         try:
             self._process_requests()
+            if self._closing:       # 트레이 메뉴의 '종료'로 창이 이미 닫혔다
+                return
             self._process_events()
             self._refresh()
+            self._check_extension()
         finally:
-            self.root.after(self.REFRESH_MS, self._tick)
+            if not self._closing:
+                self.root.after(self.REFRESH_MS, self._tick)
 
     def _process_requests(self):
         while True:
@@ -272,7 +359,12 @@ class MainWindow:
                 return
             if req.get("type") == "show":
                 bring_to_front(self.root)
+            elif req.get("type") == "tray":
+                self._tray_action(req.get("action"))
+            elif req.get("type") == "hello":
+                self._on_ext_hello(True)
             elif req.get("type") == "add":
+                self._on_ext_hello(False)
                 self.handle_browser_request(req)
 
     def _process_events(self):
@@ -286,8 +378,10 @@ class MainWindow:
                 continue
             if status == "completed":
                 self.flash(f"다운로드 완료: {d.filename}")
+                self._notify_hidden("다운로드 완료", d.filename or d.url)
             elif status == "error":
                 self.flash(f"오류: {d.filename or d.url} - {d.error}")
+                self._notify_hidden("다운로드 오류", f"{d.filename or d.url}\n{d.error}")
 
     def flash(self, text, seconds=6):
         self._flash_text, self._flash_until = text, time.monotonic() + seconds
@@ -399,6 +493,7 @@ class MainWindow:
             speed_text += f"  (제한 {limit} KB/s)"
         self.status_speed.configure(text=speed_text)
         self.status_bridge.configure(text=self._bridge_text)
+        self._update_tray_tip(active, total_speed)
 
         for did, win in list(self.progress_windows.items()):
             if not win.winfo_exists():
@@ -617,8 +712,83 @@ class MainWindow:
         else:
             self.flash(f"브라우저에서 추가됨: {filename or req['url']}")
 
+    # ---- 작업 표시줄 알림 영역(트레이)
+    TRAY_MENU = [
+        ("open", "MyDM 열기"),
+        ("new", "새 다운로드..."),
+        None,
+        ("resume_all", "모두 재개"),
+        ("pause_all", "모두 일시정지"),
+        None,
+        ("settings", "설정..."),
+        None,
+        ("quit", "종료"),
+    ]
+
+    def _start_tray(self):
+        try:
+            icon = tray.TrayIcon(os.path.join(ASSETS_DIR, "icon.ico"), f"{APP_NAME} 다운로드 매니저",
+                                 self.TRAY_MENU, lambda action: self.requests.put({"type": "tray", "action": action}))
+            if icon.start():
+                self.tray = icon
+        except Exception:  # noqa: BLE001 - 트레이가 안 돼도 앱은 쓸 수 있다
+            self.tray = None
+
+    def _tray_action(self, action):
+        if action == "quit":
+            self.quit_app()
+            return
+        if action in ("open", "new", "settings"):
+            self.show_window()
+        if action == "new":
+            self.open_add_dialog()
+        elif action == "settings":
+            self.open_settings()
+        elif action == "resume_all":
+            self.resume_all()
+        elif action == "pause_all":
+            self.pause_all()
+
+    def show_window(self):
+        bring_to_front(self.root)
+
+    def _window_hidden(self):
+        try:
+            return self.root.state() in ("withdrawn", "iconic")
+        except tk.TclError:
+            return True
+
+    def _notify_hidden(self, title, message):
+        """창이 숨어 있을 때만 윈도우 알림으로 알린다 (창이 보이면 아래 상태 표시줄로 충분)."""
+        if self.tray and self._window_hidden():
+            self.tray.notify(title, message)
+
+    def _update_tray_tip(self, active, total_speed):
+        if not self.tray:
+            return
+        tip = f"{APP_NAME} 다운로드 매니저"
+        if active:
+            tip = f"{APP_NAME} · {len(active)}개 받는 중 · {human_size(total_speed)}/s"
+        if tip != self._tray_tip:
+            self._tray_tip = tip
+            self.tray.set_tooltip(tip)
+
     def on_close(self):
+        """창의 X 버튼: 설정에 따라 트레이로 숨기거나 끈다."""
+        if self.tray and self.settings["close_to_tray"]:
+            self.root.withdraw()
+            if not self.settings["tray_hint_shown"]:
+                self.settings.update(tray_hint_shown=True)
+                self.tray.notify(f"{APP_NAME}이(가) 계속 실행 중입니다",
+                                 "작업 표시줄 오른쪽 아이콘을 누르면 다시 열 수 있습니다. "
+                                 "끄려면 아이콘을 오른쪽 클릭하고 '종료'를 누르세요.")
+            return
+        self.quit_app()
+
+    def quit_app(self):
         active = [s for s in self._snaps.values() if s["status"] == "downloading"]
+        if active:
+            self.show_window()      # 숨어 있으면 확인 창이 안 보이므로 먼저 꺼낸다
         if active and not messagebox.askyesno(
                 APP_NAME,
                 f"진행 중인 다운로드가 {len(active)}개 있습니다.\n"
@@ -626,10 +796,20 @@ class MainWindow:
                 "앱을 끄면 브라우저 연동도 꺼집니다. 종료할까요?",
                 parent=self.root):
             return
+        self._closing = True
+        self._stop_tray()
         self.root.destroy()
 
+    def _stop_tray(self):
+        if self.tray:
+            self.tray.stop()        # 아이콘을 지우지 않으면 마우스를 올릴 때까지 유령 아이콘이 남는다
+            self.tray = None
+
     def run(self):
-        self.root.mainloop()
+        try:
+            self.root.mainloop()
+        finally:
+            self._stop_tray()
 
 
 # ====================================================================== 새 다운로드 창
@@ -658,6 +838,7 @@ class AddDialog(tk.Toplevel):
         self.conn_var = tk.StringVar(value=str(app.settings["connections"]))
         self.info_var = tk.StringVar()
         self.name_edited = bool(filename)
+        self.name_typed = False         # 사용자가 이 창에서 직접 고쳐 썼는지
         self.probe_info, self.probe_url = None, None
         self.media_info = None
         self.media_error = None
@@ -677,7 +858,7 @@ class AddDialog(tk.Toplevel):
         ttk.Label(frm, text="파일 이름").grid(row=1, column=0, sticky="w", padx=(0, px(10)), **pad)
         self.name_entry = ttk.Entry(frm, textvariable=self.name_var)
         self.name_entry.grid(row=1, column=1, columnspan=2, sticky="ew", **pad)
-        self.name_entry.bind("<Key>", lambda e: setattr(self, "name_edited", True))
+        self.name_entry.bind("<Key>", self._on_name_key)
 
         self.q_label = ttk.Label(frm, text="화질")
         self.q_label.grid(row=2, column=0, sticky="w", padx=(0, px(10)), **pad)
@@ -730,6 +911,11 @@ class AddDialog(tk.Toplevel):
             self.transient(app.root)
             self.url_entry.focus_set()
             self.url_entry.select_range(0, "end")
+
+    def _on_name_key(self, event):
+        if event.keysym not in ("Tab", "Return", "Escape", "Left", "Right", "Home", "End",
+                                "Shift_L", "Shift_R", "Control_L", "Control_R"):
+            self.name_edited = self.name_typed = True
 
     # ---- 모드 전환
     def _is_media_target(self, url):
@@ -792,6 +978,18 @@ class AddDialog(tk.Toplevel):
 
         def work():
             try:
+                if chzzk.video_no(url):
+                    # 치지직 다시보기는 MyDM이 직접 받는다 (yt-dlp가 지금 치지직 MPD를 못 읽음)
+                    info = chzzk.extract_info(url, headers)
+                    if info["source"] is None:
+                        if not media.available():
+                            box["need_install"] = True
+                            return
+                        fallback = media.extract_info(url, headers)
+                        fallback["date"] = info["date"]
+                        info = fallback
+                    box["media"] = info
+                    return
                 if as_media:
                     if not media.available():
                         box["need_install"] = True
@@ -864,16 +1062,32 @@ class AddDialog(tk.Toplevel):
             self._set_buttons(n > 0)
             return
         self.name_entry.configure(state="normal")
-        if not self.name_edited:
+        if info.get("source") == "chzzk":
+            self.conn_label.configure(text="연결 수")     # 완성 파일을 분할 다운로드로 받는다
+        if "date" in info:
+            # 치지직: 탭 제목 대신 영상 제목을 쓰고, 설정에 따라 방송 날짜를 앞에 붙인다
+            if not self.name_typed:
+                self.name_var.set(self._dated_name(info))
+        elif not self.name_edited:
             self.name_var.set(info["title"])
         if info["is_live"]:
             self.info_var.set("지금 진행 중인 라이브 방송은 받을 수 없습니다. 방송이 끝난 뒤 다시보기 주소로 받아 주세요.")
             self._set_buttons(False)
             return
         parts = [info["site"], format_duration(info["duration"]), info["uploader"]]
+        if info.get("date"):
+            parts.append(f"방송일 {info['date']:%Y-%m-%d}")
         if info["size"]:
             parts.append(f"약 {human_size(info['size'])} (최고 화질 기준)")
         self.info_var.set("  ·  ".join(p for p in parts if p))
+
+    def _dated_name(self, info):
+        title = info["title"]
+        s = self.app.settings
+        if not (s["chzzk_date_prefix"] and info.get("date")):
+            return title
+        date = chzzk.format_date(info["date"], s["date_format"])
+        return title if title.startswith(date) else f"{date} {title}"
 
     # ---- 추가
     def _submit(self, start):
@@ -910,10 +1124,22 @@ class AddDialog(tk.Toplevel):
                 self.destroy()
                 self.app.flash(f"재생목록 영상 {len(info['entries'])}개를 추가했습니다.", 5)
                 return
-            d = engine.add(info["url"], filename=self.name_var.get().strip() or None, save_dir=save_dir,
-                           headers=self.headers, connections=conns, start=start, kind="media",
-                           media_options={"quality": quality, "title": info["title"],
-                                          "size": info["size"] if quality == "best" else None})
+            if info.get("source") == "chzzk":
+                stem = self.name_var.get().strip() or info["title"]
+                for ext in media.MEDIA_EXTS:
+                    if stem.lower().endswith(ext):
+                        stem = stem[: -len(ext)] or info["title"]
+                        break
+                ext = ".m4a" if quality == "audio-m4a" else ".mp4"
+                d = engine.add(info["url"], filename=stem[:150] + ext, save_dir=save_dir, headers=self.headers,
+                               connections=conns, start=start,
+                               extra={"source": "chzzk", "quality": quality, "title": info["title"],
+                                      "size": info["size"] if quality == "best" else None})
+            else:
+                d = engine.add(info["url"], filename=self.name_var.get().strip() or None, save_dir=save_dir,
+                               headers=self.headers, connections=conns, start=start, kind="media",
+                               media_options={"quality": quality, "title": info["title"],
+                                              "size": info["size"] if quality == "best" else None})
         else:
             probe_info = self.probe_info if self.probe_url == url else None
             d = engine.add(url, filename=self.name_var.get().strip() or None, save_dir=save_dir,
@@ -1179,6 +1405,62 @@ class DeleteDialog(tk.Toplevel):
         self.destroy()
 
 
+# ====================================================================== 확장 프로그램 안내 창
+
+class ExtensionHelpDialog(tk.Toplevel):
+    EXT_PAGE = "chrome://extensions"
+
+    def __init__(self, app):
+        super().__init__(app.root)
+        self.app = app
+        self.title("크롬 확장 프로그램이 사라졌을 때")
+        self.resizable(False, False)
+        px = app.px
+        wrap = px(560)
+        self.folder = os.path.join(INSTALL_DIR, "extension")
+        frm = ttk.Frame(self, padding=px(16))
+        frm.pack(fill="both", expand=True)
+
+        def text(t, style=None, top=0):
+            ttk.Label(frm, text=t, wraplength=wrap, justify="left", style=style or "TLabel").pack(
+                anchor="w", pady=(px(top), 0))
+
+        def buttons(*items):
+            row = ttk.Frame(frm)
+            row.pack(anchor="w", padx=(px(18), 0), pady=(px(4), 0))
+            for label, cmd in items:
+                ttk.Button(row, text=label, command=cmd).pack(side="left", padx=(0, px(6)))
+
+        text("왜 사라지나요?", "Heading.TLabel")
+        text("크롬은 웹 스토어가 아닌 폴더에서 직접 불러온 확장 프로그램을 '개발자 모드'가 켜져 있을 때만 "
+             "실행합니다 (Chrome 133부터). 개발자 모드가 꺼지면 MyDM 확장 프로그램도 꺼져 목록에서 사라진 것처럼 "
+             "보입니다. 지워진 것은 아니므로 다시 추가하지 않아도 됩니다.")
+        text("다시 켜는 방법", "Heading.TLabel", top=12)
+        text(f"1. 크롬 주소창에 {self.EXT_PAGE} 를 붙여 넣고 엽니다.")
+        buttons(("주소 복사", lambda: self._copy(self.EXT_PAGE, "주소를 복사했습니다. 크롬 주소창에 붙여 넣으세요.")))
+        text("2. 오른쪽 위의 '개발자 모드' 스위치를 켭니다. 꺼져 있던 MyDM이 다시 나타나 켜집니다.", top=6)
+        text("3. 그래도 목록에 없으면 '압축해제된 확장 프로그램을 로드합니다'를 누르고 아래 폴더를 고릅니다.", top=6)
+        text(f"     {self.folder}", "Muted.TLabel")
+        buttons(("폴더 열기", lambda: pu.open_folder(self.folder)),
+                ("경로 복사", lambda: self._copy(self.folder, "폴더 경로를 복사했습니다.")))
+        text(f"4. MyDM이 두 개 보이면 ID가 {EXTENSION_ID} 가 아닌 쪽을 삭제합니다. "
+             "(두 개가 함께 켜져 있으면 다운로드 창이 두 번 뜰 수 있습니다.)", top=6)
+        text("크롬이 개발자 모드를 다시 끄면 같은 일이 생길 수 있습니다. 확장 프로그램 신호가 12분 넘게 없으면 "
+             "MyDM 창 위쪽에 알려 드립니다 (설정에서 끌 수 있음).", "Muted.TLabel", top=12)
+
+        self.msg_var = tk.StringVar()
+        ttk.Label(frm, textvariable=self.msg_var, foreground="#15803d").pack(anchor="w", pady=(px(8), 0))
+        ttk.Button(frm, text="닫기", command=self.destroy).pack(anchor="e", pady=(px(6), 0))
+        self.bind("<Escape>", lambda e: self.destroy())
+        center_over(self, app.root)
+        bring_to_front(self)
+
+    def _copy(self, value, message):
+        self.clipboard_clear()
+        self.clipboard_append(value)
+        self.msg_var.set(message)
+
+
 # ====================================================================== 설정 창
 
 class SettingsDialog(tk.Toplevel):
@@ -1202,6 +1484,10 @@ class SettingsDialog(tk.Toplevel):
         self.confirm_var = tk.BooleanVar(value=s["confirm_browser_downloads"])
         self.progress_var = tk.BooleanVar(value=s["show_progress_window"])
         self.autostart_var = tk.BooleanVar(value=pu.is_autostart_enabled())
+        self.date_var = tk.BooleanVar(value=s["chzzk_date_prefix"])
+        self.ext_warn_var = tk.BooleanVar(value=s["ext_warning"])
+        self.tray_var = tk.BooleanVar(value=s["close_to_tray"])
+        self._date_keys = list(chzzk.DATE_FORMATS)
 
         pad = {"pady": px(4)}
         ttk.Label(frm, text="기본 저장 폴더").grid(row=0, column=0, sticky="w", padx=(0, px(12)), **pad)
@@ -1222,9 +1508,23 @@ class SettingsDialog(tk.Toplevel):
             ("브라우저에서 넘어온 다운로드는 확인 창을 띄우기", self.confirm_var),
             ("다운로드를 시작하면 진행 창 보여주기", self.progress_var),
             ("Windows 시작 시 자동 실행 (최소화 상태로)", self.autostart_var),
+            ("창을 닫아도 끄지 않고 작업 표시줄 오른쪽(알림 영역)에서 계속 실행", self.tray_var),
+            ("크롬 확장 프로그램 연결이 끊긴 것 같으면 알려 주기", self.ext_warn_var),
         ]
         for i, (label, var) in enumerate(checks, start=len(rows) + 1):
             ttk.Checkbutton(frm, text=label, variable=var).grid(row=i, column=0, columnspan=3, sticky="w", **pad)
+
+        row = len(rows) + len(checks) + 1
+        date_row = ttk.Frame(frm)
+        date_row.grid(row=row, column=0, columnspan=3, sticky="w", **pad)
+        ttk.Checkbutton(date_row, text="치지직 영상 파일 이름 앞에 방송 날짜 붙이기", variable=self.date_var,
+                        command=self._sync_date).pack(side="left")
+        self.date_combo = ttk.Combobox(date_row, state="readonly", width=24,
+                                       values=[f"{ex} 제목" for _, ex in chzzk.DATE_FORMATS.values()])
+        key = s["date_format"] if s["date_format"] in chzzk.DATE_FORMATS else "dash"
+        self.date_combo.current(self._date_keys.index(key))
+        self.date_combo.pack(side="left", padx=(px(8), 0))
+        self._sync_date()
 
         btns = ttk.Frame(frm)
         btns.grid(row=20, column=0, columnspan=3, sticky="e", pady=(px(14), 0))
@@ -1238,6 +1538,9 @@ class SettingsDialog(tk.Toplevel):
         folder = filedialog.askdirectory(parent=self, initialdir=self.dir_var.get() or None)
         if folder:
             self.dir_var.set(os.path.normpath(folder))
+
+    def _sync_date(self):
+        self.date_combo.configure(state="readonly" if self.date_var.get() else "disabled")
 
     def _int(self, var, lo, hi, name):
         try:
@@ -1269,7 +1572,10 @@ class SettingsDialog(tk.Toplevel):
         old_port = s["port"]
         s.update(download_dir=folder, connections=conns, max_concurrent=max_c, speed_limit_kb=limit,
                  port=port, confirm_browser_downloads=bool(self.confirm_var.get()),
-                 show_progress_window=bool(self.progress_var.get()))
+                 show_progress_window=bool(self.progress_var.get()),
+                 chzzk_date_prefix=bool(self.date_var.get()), ext_warning=bool(self.ext_warn_var.get()),
+                 close_to_tray=bool(self.tray_var.get()),
+                 date_format=self._date_keys[max(0, self.date_combo.current())])
         self.app.engine.set_speed_limit(limit)
         try:
             if self.autostart_var.get() != pu.is_autostart_enabled():
